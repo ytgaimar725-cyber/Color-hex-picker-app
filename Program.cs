@@ -24,27 +24,23 @@ internal static class Program
 
 public class MainForm : Form
 {
-    // Theme Colors
-    private readonly Color BgMain = Color.FromArgb(11, 11, 17);         // #0B0B11 Deep obsidian
-    private readonly Color BgCard = Color.FromArgb(19, 18, 28);         // #13121C Rounded surface cards
-    private readonly Color BgInput = Color.FromArgb(26, 25, 38);        // #1A1926
-    private readonly Color PurplePrimary = Color.FromArgb(139, 92, 246);  // #8B5CF6 Neon violet
-    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);     // #A855F7
+    private readonly Color BgMain = Color.FromArgb(11, 11, 17);
+    private readonly Color BgCard = Color.FromArgb(19, 18, 28);
+    private readonly Color BgInput = Color.FromArgb(26, 25, 38);
+    private readonly Color PurplePrimary = Color.FromArgb(139, 92, 246);
+    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);
     private readonly Color TextPrimary = Color.FromArgb(243, 241, 250);
     private readonly Color TextMuted = Color.FromArgb(150, 145, 172);
 
-    // HSV State
-    private float _hue = 262f;       // 0 - 360
-    private float _sat = 0.63f;      // 0 - 1
-    private float _val = 0.96f;      // 0 - 1
+    private float _hue = 262f;
+    private float _sat = 0.63f;
+    private float _val = 0.96f;
     private bool _updatingFromCode = false;
 
-    // Cached Gradient Bitmaps
     private Bitmap? _hueBitmap;
     private Bitmap? _svBitmap;
     private float _cachedSvHue = -1f;
 
-    // UI Controls
     private readonly RoundedPanel _svCanvas;
     private readonly RoundedPanel _hueCanvas;
     private readonly RoundedPanel _previewSwatch;
@@ -58,7 +54,6 @@ public class MainForm : Form
     private bool _draggingSv = false;
     private bool _draggingHue = false;
 
-    // Win32 for dragging, rounded corners, and icons
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
@@ -84,7 +79,7 @@ public class MainForm : Form
             Icon = Icon.FromHandle(_hIcon);
         }
 
-        int cornerPreference = 2; // DWMWCP_ROUND
+        int cornerPreference = 2;
         DwmSetWindowAttribute(Handle, 33, ref cornerPreference, sizeof(int));
         Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 16, 16));
 
@@ -131,6 +126,7 @@ public class MainForm : Form
         {
             Location = new Point(18, 58),
             Size = new Size(260, 230),
+            BackColor = BgMain,
             Cursor = Cursors.Cross,
             CornerRadius = 12
         };
@@ -144,6 +140,7 @@ public class MainForm : Form
         {
             Location = new Point(292, 58),
             Size = new Size(24, 230),
+            BackColor = BgMain,
             Cursor = Cursors.Hand,
             CornerRadius = 12
         };
@@ -256,7 +253,7 @@ public class MainForm : Form
         {
             Location = new Point(18, 376),
             Size = new Size(429, 34),
-            BackColor = Color.Transparent
+            BackColor = BgMain
         };
 
         string[] curatedHexes = {
@@ -286,7 +283,7 @@ public class MainForm : Form
         {
             Location = new Point(18, 438),
             Size = new Size(429, 34),
-            BackColor = Color.Transparent
+            BackColor = BgMain
         };
 
         for (int i = 0; i < 12; i++)
@@ -401,7 +398,7 @@ public class MainForm : Form
             Location = loc,
             Size = new Size(28, 28),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.Transparent,
+            BackColor = BgCard,
             ForeColor = TextMuted,
             Font = new Font("Segoe UI", 8.5f),
             Cursor = Cursors.Hand
@@ -493,9 +490,8 @@ public class MainForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         int w = _svCanvas.Width;
         int h = _svCanvas.Height;
-        var rect = new Rectangle(0, 0, w, h);
 
-        g.DrawImage(_svBitmap!, rect);
+        g.DrawImageUnscaled(_svBitmap!, 0, 0);
 
         using var path = GetRoundedRectPath(new Rectangle(0, 0, w - 1, h - 1), _svCanvas.CornerRadius);
         using var pen = new Pen(PurplePrimary, 1.5f);
@@ -520,9 +516,8 @@ public class MainForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         int w = _hueCanvas.Width;
         int h = _hueCanvas.Height;
-        var rect = new Rectangle(0, 0, w, h);
 
-        g.DrawImage(_hueBitmap!, rect);
+        g.DrawImageUnscaled(_hueBitmap!, 0, 0);
 
         using var path = GetRoundedRectPath(new Rectangle(0, 0, w - 1, h - 1), _hueCanvas.CornerRadius);
         using var pen = new Pen(PurplePrimary, 1.5f);
@@ -783,10 +778,6 @@ public class RoundedPanel : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = MainForm.GetRoundedRectPath(new Rectangle(0, 0, Width - 1, Height - 1), CornerRadius);
-        using var brush = new SolidBrush(BackColor);
-        e.Graphics.FillPath(brush, path);
     }
 }
 
