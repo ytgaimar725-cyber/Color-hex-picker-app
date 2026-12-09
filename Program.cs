@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -12,21 +13,26 @@ internal static class Program
     [STAThread]
     static void Main()
     {
+        // Ensure proper DPI awareness for pixel-perfect screen picking across multi-monitor setups
+        SetProcessDPIAware();
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
 }
 
 public class MainForm : Form
 {
     // Theme Colors
-    private readonly Color BgMain = Color.FromArgb(13, 13, 18);       // #0D0D12
-    private readonly Color BgCard = Color.FromArgb(21, 21, 30);       // #15151E
-    private readonly Color BgInput = Color.FromArgb(28, 28, 40);      // #1C1C28
-    private readonly Color PurpleBorder = Color.FromArgb(139, 92, 246); // #8B5CF6
-    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);   // #A855F7
-    private readonly Color TextPrimary = Color.FromArgb(244, 244, 248);
-    private readonly Color TextMuted = Color.FromArgb(148, 148, 168);
+    private readonly Color BgMain = Color.FromArgb(11, 11, 17);        // #0B0B11 Deep obsidian
+    private readonly Color BgCard = Color.FromArgb(19, 18, 28);        // #13121C Rounded surface cards
+    private readonly Color BgInput = Color.FromArgb(26, 25, 38);       // #1A1926
+    private readonly Color PurplePrimary = Color.FromArgb(139, 92, 246); // #8B5CF6 Neon violet
+    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);    // #A855F7
+    private readonly Color TextPrimary = Color.FromArgb(243, 241, 250);
+    private readonly Color TextMuted = Color.FromArgb(150, 145, 172);
 
     // HSV State
     private float _hue = 262f;       // 0 - 360
@@ -34,35 +40,30 @@ public class MainForm : Form
     private float _val = 0.96f;      // 0 - 1
     private bool _updatingFromCode = false;
 
-    // Controls
-    private readonly DoubleBufferedPanel _svCanvas;
-    private readonly DoubleBufferedPanel _hueCanvas;
-    private readonly Panel _previewSwatch;
+    // UI Controls
+    private readonly RoundedPanel _svCanvas;
+    private readonly RoundedPanel _hueCanvas;
+    private readonly RoundedPanel _previewSwatch;
     private readonly TextBox _txtHex;
     private readonly Label _lblRgb;
     private readonly Label _lblHsl;
     private readonly Label _lblStatus;
     private readonly FlowLayoutPanel _paletteFlow;
-    private readonly List<Panel> _historyBoxes = new();
+    private readonly List<RoundedPanel> _historyBoxes = new();
 
     private bool _draggingSv = false;
     private bool _draggingHue = false;
-    private bool _pickingScreen = false;
-    private readonly System.Windows.Forms.Timer _eyedropperTimer;
 
-    // Dragging borderless form
+    // Win32 for dragging & smooth rounded window corners
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
-
-    // Screen pixel reading
-    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
-    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     public MainForm()
     {
         Text = "HexPicker";
-        Size = new Size(460, 490);
+        Size = new Size(465, 500);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = BgMain;
@@ -70,25 +71,22 @@ public class MainForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
 
-        // Outer Purple Window Border
+        // Apply Native Windows 11 Rounded Corners or GDI Region fallback
+        int cornerPreference = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(Handle, 33, ref cornerPreference, sizeof(int));
+        Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 16, 16));
+
+        // Outer Neon Purple Outline
         Paint += (s, e) =>
         {
-            using var pen = new Pen(PurpleBorder, 1.5f);
-            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = GetRoundedRectPath(new Rectangle(0, 0, Width - 1, Height - 1), 16);
+            using var pen = new Pen(PurplePrimary, 1.5f);
+            e.Graphics.DrawPath(pen, path);
         };
 
-        // Top Title Bar
-        var titleBar = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 38,
-            BackColor = BgCard
-        };
-        titleBar.Paint += (s, e) =>
-        {
-            using var pen = new Pen(Color.FromArgb(60, 139, 92, 246), 1);
-            e.Graphics.DrawLine(pen, 0, titleBar.Height - 1, titleBar.Width, titleBar.Height - 1);
-        };
+        // Top Header bar
+        var titleBar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = BgCard };
         titleBar.MouseDown += DragWindow;
 
         var lblTitle = new Label
@@ -97,25 +95,26 @@ public class MainForm : Form
             Font = new Font("Segoe UI Semibold", 9.5f),
             ForeColor = TextPrimary,
             AutoSize = true,
-            Location = new Point(14, 10)
+            Location = new Point(16, 12)
         };
         lblTitle.MouseDown += DragWindow;
 
-        var btnClose = CreateTopButton("✕", new Point(Width - 36, 4), Color.FromArgb(239, 68, 68));
+        var btnClose = CreateHeaderButton("✕", new Point(Width - 38, 7), Color.FromArgb(239, 68, 68));
         btnClose.Click += (s, e) => Close();
 
-        var btnMin = CreateTopButton("—", new Point(Width - 70, 4), PurpleGlow);
+        var btnMin = CreateHeaderButton("—", new Point(Width - 72, 7), PurpleGlow);
         btnMin.Click += (s, e) => WindowState = FormWindowState.Minimized;
 
         titleBar.Controls.AddRange(new Control[] { lblTitle, btnMin, btnClose });
         Controls.Add(titleBar);
 
-        // Main Saturation / Value Box
-        _svCanvas = new DoubleBufferedPanel
+        // Saturation / Value Canvas
+        _svCanvas = new RoundedPanel
         {
-            Location = new Point(18, 54),
+            Location = new Point(18, 58),
             Size = new Size(260, 230),
-            Cursor = Cursors.Cross
+            Cursor = Cursors.Cross,
+            CornerRadius = 12
         };
         _svCanvas.Paint += PaintSvCanvas;
         _svCanvas.MouseDown += (s, e) => { _draggingSv = true; UpdateSvFromMouse(e.Location); };
@@ -123,12 +122,13 @@ public class MainForm : Form
         _svCanvas.MouseUp += (s, e) => { _draggingSv = false; AddToHistory(GetCurrentColor()); };
         Controls.Add(_svCanvas);
 
-        // Vertical Hue Slider
-        _hueCanvas = new DoubleBufferedPanel
+        // Hue Slider Canvas
+        _hueCanvas = new RoundedPanel
         {
-            Location = new Point(290, 54),
+            Location = new Point(292, 58),
             Size = new Size(24, 230),
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            CornerRadius = 12
         };
         _hueCanvas.Paint += PaintHueCanvas;
         _hueCanvas.MouseDown += (s, e) => { _draggingHue = true; UpdateHueFromMouse(e.Y); };
@@ -136,58 +136,61 @@ public class MainForm : Form
         _hueCanvas.MouseUp += (s, e) => { _draggingHue = false; AddToHistory(GetCurrentColor()); };
         Controls.Add(_hueCanvas);
 
-        // Right Column: Preview + Controls
-        int rightX = 328;
-        int rightW = 114;
+        // Right Column
+        int rightX = 332;
+        int rightW = 115;
 
-        _previewSwatch = new Panel
+        // Color Preview Swatch
+        _previewSwatch = new RoundedPanel
         {
-            Location = new Point(rightX, 54),
+            Location = new Point(rightX, 58),
             Size = new Size(rightW, 64),
+            CornerRadius = 12,
             BackColor = GetCurrentColor()
         };
         _previewSwatch.Paint += DrawPurpleOutline;
         Controls.Add(_previewSwatch);
 
-        // HEX Input Card
-        var hexBoxContainer = new Panel
+        // HEX Input Container
+        var hexContainer = new RoundedPanel
         {
-            Location = new Point(rightX, 128),
-            Size = new Size(rightW, 34),
+            Location = new Point(rightX, 132),
+            Size = new Size(rightW, 36),
+            CornerRadius = 8,
             BackColor = BgInput
         };
-        hexBoxContainer.Paint += DrawPurpleOutline;
+        hexContainer.Paint += DrawPurpleOutline;
 
         _txtHex = new TextBox
         {
             BorderStyle = BorderStyle.None,
             BackColor = BgInput,
             ForeColor = TextPrimary,
-            Font = new Font("Consolas", 11f, FontStyle.Bold),
-            Location = new Point(8, 8),
-            Width = rightW - 16,
+            Font = new Font("Consolas", 11.5f, FontStyle.Bold),
+            Location = new Point(6, 9),
+            Width = rightW - 12,
             MaxLength = 7,
             TextAlign = HorizontalAlignment.Center
         };
         _txtHex.TextChanged += OnHexInputChanged;
-        hexBoxContainer.Controls.Add(_txtHex);
-        Controls.Add(hexBoxContainer);
+        hexContainer.Controls.Add(_txtHex);
+        Controls.Add(hexContainer);
 
         // Copy HEX Button
-        var btnCopyHex = CreateAccentButton("Copy HEX", new Point(rightX, 170), new Size(rightW, 32), true);
-        btnCopyHex.Click += (s, e) => CopyToClipboard(_txtHex.Text, "Copied HEX");
+        var btnCopyHex = CreateAccentButton("Copy HEX", new Point(rightX, 178), new Size(rightW, 34), true);
+        btnCopyHex.Click += (s, e) => CopyToClipboard(_txtHex.Text, "Copied HEX!");
         Controls.Add(btnCopyHex);
 
-        // Eyedropper Button
-        var btnEyedrop = CreateAccentButton("Eyedropper", new Point(rightX, 210), new Size(rightW, 32), false);
-        btnEyedrop.Click += (s, e) => StartEyedropper();
+        // Screen Eyedropper Button
+        var btnEyedrop = CreateAccentButton("Pick Screen", new Point(rightX, 220), new Size(rightW, 34), false);
+        btnEyedrop.Click += (s, e) => PickScreenColor();
         Controls.Add(btnEyedrop);
 
-        // Status Feedback Label
+        // Status Feedback
         _lblStatus = new Label
         {
-            Location = new Point(rightX, 250),
-            Size = new Size(rightW, 34),
+            Location = new Point(rightX, 262),
+            Size = new Size(rightW, 30),
             Font = new Font("Segoe UI", 8f),
             ForeColor = PurpleGlow,
             TextAlign = ContentAlignment.TopCenter,
@@ -195,87 +198,86 @@ public class MainForm : Form
         };
         Controls.Add(_lblStatus);
 
-        // Readout Strip (RGB & HSL clickable to copy)
-        var readoutCard = new Panel
+        // Display format ribbon (RGB & HSL)
+        var readoutCard = new RoundedPanel
         {
-            Location = new Point(18, 298),
-            Size = new Size(424, 42),
+            Location = new Point(18, 304),
+            Size = new Size(429, 44),
+            CornerRadius = 10,
             BackColor = BgCard
         };
         readoutCard.Paint += DrawPurpleOutline;
 
         _lblRgb = new Label
         {
-            Location = new Point(12, 12),
-            Size = new Size(200, 20),
-            Font = new Font("Consolas", 9.5f),
+            Location = new Point(14, 13),
+            Size = new Size(190, 20),
+            Font = new Font("Consolas", 10f),
             ForeColor = TextPrimary,
             Cursor = Cursors.Hand
         };
-        _lblRgb.Click += (s, e) => CopyToClipboard(_lblRgb.Text, "Copied RGB");
+        _lblRgb.Click += (s, e) => CopyToClipboard(_lblRgb.Text, "Copied RGB!");
 
         _lblHsl = new Label
         {
-            Location = new Point(220, 12),
-            Size = new Size(192, 20),
-            Font = new Font("Consolas", 9.5f),
+            Location = new Point(210, 13),
+            Size = new Size(205, 20),
+            Font = new Font("Consolas", 10f),
             ForeColor = TextMuted,
             TextAlign = ContentAlignment.MiddleRight,
             Cursor = Cursors.Hand
         };
-        _lblHsl.Click += (s, e) => CopyToClipboard(_lblHsl.Text, "Copied HSL");
+        _lblHsl.Click += (s, e) => CopyToClipboard(_lblHsl.Text, "Copied HSL!");
 
         readoutCard.Controls.AddRange(new Control[] { _lblRgb, _lblHsl });
         Controls.Add(readoutCard);
 
-        // Curated Palette Section
+        // Curated Palette
         var lblPalette = new Label
         {
             Text = "CURATED PALETTE",
-            Font = new Font("Segoe UI Semibold", 8f),
+            Font = new Font("Segoe UI Semibold", 7.5f),
             ForeColor = TextMuted,
-            Location = new Point(18, 352),
+            Location = new Point(20, 358),
             AutoSize = true
         };
         Controls.Add(lblPalette);
 
         _paletteFlow = new FlowLayoutPanel
         {
-            Location = new Point(18, 372),
-            Size = new Size(424, 34),
-            BackColor = Color.Transparent,
-            Margin = new Padding(0)
+            Location = new Point(18, 376),
+            Size = new Size(429, 34),
+            BackColor = Color.Transparent
         };
 
         string[] curatedHexes = {
             "#8B5CF6", "#A855F7", "#6366F1", "#EC4899",
-            "#FF6B00", "#F97316", "#06B6D4", "#10B981",
-            "#F4F4F8", "#1E1E2E", "#121218", "#09090D"
+            "#F43F5E", "#FF6B00", "#F59E0B", "#10B981",
+            "#06B6D4", "#3B82F6", "#181824", "#0B0B11"
         };
 
         foreach (var hex in curatedHexes)
         {
             var c = ColorTranslator.FromHtml(hex);
-            var swatch = CreateMiniSwatch(c, 28);
-            _paletteFlow.Controls.Add(swatch);
+            _paletteFlow.Controls.Add(CreateMiniSwatch(c, 28));
         }
         Controls.Add(_paletteFlow);
 
-        // Recent History Section
+        // Recent colors bar
         var lblRecent = new Label
         {
-            Text = "RECENT",
-            Font = new Font("Segoe UI Semibold", 8f),
+            Text = "RECENT HISTORY",
+            Font = new Font("Segoe UI Semibold", 7.5f),
             ForeColor = TextMuted,
-            Location = new Point(18, 416),
+            Location = new Point(20, 420),
             AutoSize = true
         };
         Controls.Add(lblRecent);
 
         var historyFlow = new FlowLayoutPanel
         {
-            Location = new Point(18, 436),
-            Size = new Size(424, 32),
+            Location = new Point(18, 438),
+            Size = new Size(429, 34),
             BackColor = Color.Transparent
         };
 
@@ -286,18 +288,6 @@ public class MainForm : Form
             historyFlow.Controls.Add(box);
         }
         Controls.Add(historyFlow);
-
-        // Eyedropper Timer
-        _eyedropperTimer = new System.Windows.Forms.Timer { Interval = 25 };
-        _eyedropperTimer.Tick += EyedropperTick;
-
-        KeyDown += (s, e) =>
-        {
-            if (_pickingScreen && (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
-            {
-                StopEyedropper(true);
-            }
-        };
 
         SyncUiFromHsv();
         AddToHistory(GetCurrentColor());
@@ -312,21 +302,21 @@ public class MainForm : Form
         }
     }
 
-    private Button CreateTopButton(string text, Point loc, Color hoverColor)
+    private Button CreateHeaderButton(string text, Point loc, Color hoverColor)
     {
         var btn = new Button
         {
             Text = text,
             Location = loc,
-            Size = new Size(30, 28),
+            Size = new Size(28, 28),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.Transparent,
             ForeColor = TextMuted,
-            Font = new Font("Segoe UI", 9f),
+            Font = new Font("Segoe UI", 8.5f),
             Cursor = Cursors.Hand
         };
         btn.FlatAppearance.BorderSize = 0;
-        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(35, 35, 50);
+        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(32, 28, 44);
         btn.MouseEnter += (s, e) => btn.ForeColor = hoverColor;
         btn.MouseLeave += (s, e) => btn.ForeColor = TextMuted;
         return btn;
@@ -340,30 +330,48 @@ public class MainForm : Form
             Location = loc,
             Size = size,
             FlatStyle = FlatStyle.Flat,
-            BackColor = filled ? PurpleBorder : BgCard,
+            BackColor = filled ? PurplePrimary : BgCard,
             ForeColor = TextPrimary,
             Font = new Font("Segoe UI Semibold", 9f),
             Cursor = Cursors.Hand
         };
         btn.FlatAppearance.BorderSize = 1;
-        btn.FlatAppearance.BorderColor = PurpleBorder;
-        btn.FlatAppearance.MouseOverBackColor = filled ? PurpleGlow : Color.FromArgb(36, 30, 56);
+        btn.FlatAppearance.BorderColor = PurplePrimary;
+        btn.FlatAppearance.MouseOverBackColor = filled ? PurpleGlow : Color.FromArgb(38, 30, 58);
+
+        // Smooth visual button rounding
+        btn.Paint += (s, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = GetRoundedRectPath(new Rectangle(0, 0, btn.Width - 1, btn.Height - 1), 8);
+            using var brush = new SolidBrush(btn.BackColor);
+            e.Graphics.FillPath(brush, path);
+            using var pen = new Pen(PurplePrimary, 1f);
+            e.Graphics.DrawPath(pen, path);
+
+            TextRenderer.DrawText(e.Graphics, btn.Text, btn.Font,
+                new Rectangle(0, 0, btn.Width, btn.Height), btn.ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        };
         return btn;
     }
 
-    private Panel CreateMiniSwatch(Color color, int size)
+    private RoundedPanel CreateMiniSwatch(Color color, int size)
     {
-        var p = new Panel
+        var p = new RoundedPanel
         {
             Size = new Size(size, size),
             BackColor = color,
+            CornerRadius = 6,
             Margin = new Padding(0, 0, 7, 0),
             Cursor = Cursors.Hand
         };
         p.Paint += (s, e) =>
         {
-            using var pen = new Pen(Color.FromArgb(110, 139, 92, 246), 1);
-            e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = GetRoundedRectPath(new Rectangle(0, 0, p.Width - 1, p.Height - 1), 6);
+            using var pen = new Pen(Color.FromArgb(80, 139, 92, 246), 1);
+            e.Graphics.DrawPath(pen, path);
         };
         p.Click += (s, e) =>
         {
@@ -375,10 +383,12 @@ public class MainForm : Form
 
     private void DrawPurpleOutline(object? sender, PaintEventArgs e)
     {
-        if (sender is Control c)
+        if (sender is RoundedPanel rp)
         {
-            using var pen = new Pen(PurpleBorder, 1);
-            e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = GetRoundedRectPath(new Rectangle(0, 0, rp.Width - 1, rp.Height - 1), rp.CornerRadius);
+            using var pen = new Pen(PurplePrimary, 1.2f);
+            e.Graphics.DrawPath(pen, path);
         }
     }
 
@@ -388,47 +398,57 @@ public class MainForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var rect = new Rectangle(0, 0, _svCanvas.Width, _svCanvas.Height);
 
-        Color pureHue = HsvToColor(_hue, 1f, 1f);
-        using (var whiteToHue = new LinearGradientBrush(rect, Color.White, pureHue, LinearGradientMode.Horizontal))
+        using (var path = GetRoundedRectPath(rect, _svCanvas.CornerRadius))
         {
-            g.FillRectangle(whiteToHue, rect);
-        }
-        using (var transparentToBlack = new LinearGradientBrush(rect, Color.FromArgb(0, 0, 0, 0), Color.Black, LinearGradientMode.Vertical))
-        {
-            g.FillRectangle(transparentToBlack, rect);
+            g.SetClip(path);
+
+            Color pureHue = HsvToColor(_hue, 1f, 1f);
+            using (var whiteToHue = new LinearGradientBrush(rect, Color.White, pureHue, LinearGradientMode.Horizontal))
+            {
+                g.FillRectangle(whiteToHue, rect);
+            }
+            using (var transToBlack = new LinearGradientBrush(rect, Color.FromArgb(0, 0, 0, 0), Color.Black, LinearGradientMode.Vertical))
+            {
+                g.FillRectangle(transToBlack, rect);
+            }
+
+            g.ResetClip();
+
+            // Outline
+            using var pen = new Pen(PurplePrimary, 1.2f);
+            g.DrawPath(pen, path);
         }
 
-        // Purple Border
-        using (var borderPen = new Pen(PurpleBorder, 1))
-        {
-            g.DrawRectangle(borderPen, 0, 0, _svCanvas.Width - 1, _svCanvas.Height - 1);
-        }
-
-        // Selector Ring
+        // Target Selector crosshair
         float cx = _sat * (_svCanvas.Width - 1);
         float cy = (1f - _val) * (_svCanvas.Height - 1);
-        using var outerRing = new Pen(Color.Black, 2.5f);
-        using var innerRing = new Pen(Color.White, 1.5f);
-        g.DrawEllipse(outerRing, cx - 6, cy - 6, 12, 12);
-        g.DrawEllipse(innerRing, cx - 6, cy - 6, 12, 12);
+        using var outer = new Pen(Color.Black, 2.5f);
+        using var inner = new Pen(Color.White, 1.5f);
+        g.DrawEllipse(outer, cx - 6, cy - 6, 12, 12);
+        g.DrawEllipse(inner, cx - 6, cy - 6, 12, 12);
     }
 
     private void PaintHueCanvas(object? sender, PaintEventArgs e)
     {
         var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         int h = _hueCanvas.Height;
         int w = _hueCanvas.Width;
+        var rect = new Rectangle(0, 0, w, h);
 
-        for (int y = 0; y < h; y++)
+        using (var path = GetRoundedRectPath(rect, _hueCanvas.CornerRadius))
         {
-            float hue = (y / (float)(h - 1)) * 360f;
-            using var pen = new Pen(HsvToColor(hue, 1f, 1f));
-            g.DrawLine(pen, 0, y, w, y);
-        }
+            g.SetClip(path);
+            for (int y = 0; y < h; y++)
+            {
+                float hue = (y / (float)(h - 1)) * 360f;
+                using var p = new Pen(HsvToColor(hue, 1f, 1f));
+                g.DrawLine(p, 0, y, w, y);
+            }
+            g.ResetClip();
 
-        using (var borderPen = new Pen(PurpleBorder, 1))
-        {
-            g.DrawRectangle(borderPen, 0, 0, w - 1, h - 1);
+            using var pen = new Pen(PurplePrimary, 1.2f);
+            g.DrawPath(pen, path);
         }
 
         int indicatorY = (int)((_hue / 360f) * (h - 1));
@@ -457,7 +477,6 @@ public class MainForm : Form
         _txtHex.Text = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         _lblRgb.Text = $"rgb({c.R}, {c.G}, {c.B})";
 
-        // Compute HSL for display
         float r = c.R / 255f, g = c.G / 255f, b = c.B / 255f;
         float max = Math.Max(r, Math.Max(g, b));
         float min = Math.Min(r, Math.Min(g, b));
@@ -482,7 +501,7 @@ public class MainForm : Form
                 Color c = ColorTranslator.FromHtml(raw);
                 SetFromColor(c, updateTextBox: false);
             }
-            catch { /* Ignore invalid partial hex */ }
+            catch { }
         }
     }
 
@@ -520,35 +539,17 @@ public class MainForm : Form
         _lblStatus.Text = statusMsg;
     }
 
-    private void StartEyedropper()
+    private void PickScreenColor()
     {
-        _pickingScreen = true;
-        _lblStatus.Text = "Hover & press\nSPACE or ESC";
-        _eyedropperTimer.Start();
-    }
-
-    private void StopEyedropper(bool keep)
-    {
-        _pickingScreen = false;
-        _eyedropperTimer.Stop();
-        if (keep)
+        Opacity = 0.4; // Fade main form out slightly while picking
+        using var overlay = new EyedropperOverlay();
+        if (overlay.ShowDialog() == DialogResult.OK)
         {
-            AddToHistory(GetCurrentColor());
-            CopyToClipboard(_txtHex.Text, $"Picked {_txtHex.Text}");
+            SetFromColor(overlay.SelectedColor);
+            AddToHistory(overlay.SelectedColor);
+            CopyToClipboard(_txtHex.Text, $"Picked {_txtHex.Text}!");
         }
-    }
-
-    private void EyedropperTick(object? sender, EventArgs e)
-    {
-        Point pos = Cursor.Position;
-        IntPtr hdc = GetDC(IntPtr.Zero);
-        uint pixel = GetPixel(hdc, pos.X, pos.Y);
-        ReleaseDC(IntPtr.Zero, hdc);
-
-        int r = (int)(pixel & 0x000000FF);
-        int g = (int)((pixel & 0x0000FF00) >> 8);
-        int b = (int)((pixel & 0x00FF0000) >> 16);
-        SetFromColor(Color.FromArgb(r, g, b));
+        Opacity = 1.0;
     }
 
     private Color GetCurrentColor() => HsvToColor(_hue, _sat, _val);
@@ -593,13 +594,167 @@ public class MainForm : Form
         s = (max == 0f) ? 0f : (delta / max);
         v = max;
     }
+
+    public static GraphicsPath GetRoundedRectPath(Rectangle rect, int radius)
+    {
+        var path = new GraphicsPath();
+        int d = radius * 2;
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
 }
 
-public class DoubleBufferedPanel : Panel
+public class RoundedPanel : Panel
 {
-    public DoubleBufferedPanel()
+    public int CornerRadius { get; set; } = 10;
+    public RoundedPanel()
     {
         DoubleBuffered = true;
         ResizeRedraw = true;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = MainForm.GetRoundedRectPath(new Rectangle(0, 0, Width - 1, Height - 1), CornerRadius);
+        using var brush = new SolidBrush(BackColor);
+        e.Graphics.FillPath(brush, path);
+    }
+}
+
+/// <summary>
+/// Full-screen, multi-monitor transparent overlay with real-time magnified pixel preview.
+/// </summary>
+public class EyedropperOverlay : Form
+{
+    public Color SelectedColor { get; private set; } = Color.White;
+    private readonly Bitmap _screenCapture;
+    private Point _cursorPos;
+
+    public EyedropperOverlay()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        DoubleBuffered = true;
+        Cursor = Cursors.Cross;
+
+        // Cover all screens spanning any arrangement
+        Rectangle bounds = SystemInformation.VirtualScreen;
+        Location = bounds.Location;
+        Size = bounds.Size;
+
+        // Capture full screen snapshot at launch
+        _screenCapture = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(_screenCapture))
+        {
+            g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+        }
+
+        MouseDown += (s, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                SelectedColor = GetColorAtPoint(e.Location);
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+        };
+
+        KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            }
+        };
+
+        MouseMove += (s, e) =>
+        {
+            _cursorPos = e.Location;
+            Invalidate();
+        };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+
+        // Draw captured screen underlying background
+        g.DrawImageUnscaled(_screenCapture, 0, 0);
+
+        // Zoom Magnifier Cursor Window (9x9 grid, 12x magnification)
+        int size = 100;
+        int zoomRadius = 4;
+        int cellSize = 11;
+        int totalWidth = (zoomRadius * 2 + 1) * cellSize;
+
+        int mx = _cursorPos.X + 15;
+        int my = _cursorPos.Y + 15;
+
+        // Ensure magnifier stays on screen
+        if (mx + totalWidth > Width) mx = _cursorPos.X - totalWidth - 15;
+        if (my + totalWidth > Height) my = _cursorPos.Y - totalWidth - 15;
+
+        Color centerColor = GetColorAtPoint(_cursorPos);
+
+        // Dark card background & purple border for magnifier
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var borderPen = new Pen(Color.FromArgb(139, 92, 246), 2))
+        using (var bgBrush = new SolidBrush(Color.FromArgb(19, 18, 28)))
+        {
+            g.FillRectangle(bgBrush, mx - 2, my - 2, totalWidth + 4, totalWidth + 24);
+            g.DrawRectangle(borderPen, mx - 2, my - 2, totalWidth + 4, totalWidth + 24);
+        }
+
+        // Draw pixel zoom grid
+        for (int dy = -zoomRadius; dy <= zoomRadius; dy++)
+        {
+            for (int dx = -zoomRadius; dx <= zoomRadius; dx++)
+            {
+                Color pixelColor = GetColorAtPoint(new Point(_cursorPos.X + dx, _cursorPos.Y + dy));
+                int px = mx + (dx + zoomRadius) * cellSize;
+                int py = my + (dy + zoomRadius) * cellSize;
+
+                using var b = new SolidBrush(pixelColor);
+                g.FillRectangle(b, px, py, cellSize, cellSize);
+
+                if (dx == 0 && dy == 0)
+                {
+                    // Highlight center target pixel
+                    using var targetPen = new Pen(Color.FromArgb(139, 92, 246), 1.5f);
+                    g.DrawRectangle(targetPen, px, py, cellSize - 1, cellSize - 1);
+                }
+            }
+        }
+
+        // Display current HEX value below magnifier grid
+        string hexText = $"#{centerColor.R:X2}{centerColor.G:X2}{centerColor.B:X2}";
+        using var font = new Font("Consolas", 8.5f, FontStyle.Bold);
+        using var textBrush = new SolidBrush(Color.FromArgb(243, 241, 250));
+        g.DrawString(hexText, font, textBrush, mx + 4, my + totalWidth + 3);
+    }
+
+    private Color GetColorAtPoint(Point pt)
+    {
+        if (pt.X >= 0 && pt.X < _screenCapture.Width && pt.Y >= 0 && pt.Y < _screenCapture.Height)
+        {
+            return _screenCapture.GetPixel(pt.X, pt.Y);
+        }
+        return Color.Black;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _screenCapture?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }
