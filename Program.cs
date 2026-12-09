@@ -13,7 +13,6 @@ internal static class Program
     [STAThread]
     static void Main()
     {
-        // Ensure proper DPI awareness for pixel-perfect screen picking across multi-monitor setups
         SetProcessDPIAware();
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
@@ -54,11 +53,14 @@ public class MainForm : Form
     private bool _draggingSv = false;
     private bool _draggingHue = false;
 
-    // Win32 for dragging & smooth rounded window corners
+    // Win32 for dragging, rounded corners, and icons
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private readonly IntPtr _hIcon;
 
     public MainForm()
     {
@@ -70,6 +72,13 @@ public class MainForm : Form
         ForeColor = TextPrimary;
         DoubleBuffered = true;
         KeyPreview = true;
+
+        // Generate and set high-resolution icon programmatically
+        using (Bitmap iconBmp = GenerateAppIcon(256))
+        {
+            _hIcon = iconBmp.GetHicon();
+            Icon = Icon.FromHandle(_hIcon);
+        }
 
         // Apply Native Windows 11 Rounded Corners or GDI Region fallback
         int cornerPreference = 2; // DWMWCP_ROUND
@@ -89,13 +98,23 @@ public class MainForm : Form
         var titleBar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = BgCard };
         titleBar.MouseDown += DragWindow;
 
+        // Miniature Icon on Title Bar
+        var iconBox = new PictureBox
+        {
+            Location = new Point(14, 11),
+            Size = new Size(20, 20),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Image = GenerateAppIcon(48)
+        };
+        iconBox.MouseDown += DragWindow;
+
         var lblTitle = new Label
         {
-            Text = "◈  HEX PICKER",
+            Text = "HEX PICKER",
             Font = new Font("Segoe UI Semibold", 9.5f),
             ForeColor = TextPrimary,
             AutoSize = true,
-            Location = new Point(16, 12)
+            Location = new Point(40, 12)
         };
         lblTitle.MouseDown += DragWindow;
 
@@ -105,7 +124,7 @@ public class MainForm : Form
         var btnMin = CreateHeaderButton("—", new Point(Width - 72, 7), PurpleGlow);
         btnMin.Click += (s, e) => WindowState = FormWindowState.Minimized;
 
-        titleBar.Controls.AddRange(new Control[] { lblTitle, btnMin, btnClose });
+        titleBar.Controls.AddRange(new Control[] { iconBox, lblTitle, btnMin, btnClose });
         Controls.Add(titleBar);
 
         // Saturation / Value Canvas
@@ -339,7 +358,6 @@ public class MainForm : Form
         btn.FlatAppearance.BorderColor = PurplePrimary;
         btn.FlatAppearance.MouseOverBackColor = filled ? PurpleGlow : Color.FromArgb(38, 30, 58);
 
-        // Smooth visual button rounding
         btn.Paint += (s, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -414,12 +432,10 @@ public class MainForm : Form
 
             g.ResetClip();
 
-            // Outline
             using var pen = new Pen(PurplePrimary, 1.2f);
             g.DrawPath(pen, path);
         }
 
-        // Target Selector crosshair
         float cx = _sat * (_svCanvas.Width - 1);
         float cy = (1f - _val) * (_svCanvas.Height - 1);
         using var outer = new Pen(Color.Black, 2.5f);
@@ -541,7 +557,7 @@ public class MainForm : Form
 
     private void PickScreenColor()
     {
-        Opacity = 0.4; // Fade main form out slightly while picking
+        Opacity = 0.4;
         using var overlay = new EyedropperOverlay();
         if (overlay.ShowDialog() == DialogResult.OK)
         {
@@ -606,6 +622,101 @@ public class MainForm : Form
         path.CloseFigure();
         return path;
     }
+
+    /// <summary>
+    /// Generates the app icon programmatically via GDI+ vector rendering.
+    /// </summary>
+    private Bitmap GenerateAppIcon(int size)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+
+        int margin = Math.Max(2, size / 16);
+        var r = new Rectangle(margin, margin, size - margin * 2, size - margin * 2);
+        int radius = size / 5;
+
+        // Base dark squircle card background
+        using (var path = GetRoundedRectPath(r, radius))
+        {
+            using var bgBrush = new SolidBrush(Color.FromArgb(11, 11, 17));
+            g.FillPath(bgBrush, path);
+
+            // Glowing purple outer rim
+            using var glowPen = new Pen(Color.FromArgb(139, 92, 246), Math.Max(1.5f, size / 32f));
+            g.DrawPath(glowPen, path);
+        }
+
+        // Inner geometric hexagon matrix
+        float cx = size / 2f;
+        float cy = size / 2f;
+        float hexR = size * 0.28f;
+        var hexPoints = new PointF[6];
+        for (int i = 0; i < 6; i++)
+        {
+            double angle = Math.PI / 3 * i - Math.PI / 6;
+            hexPoints[i] = new PointF(
+                cx + (float)(hexR * Math.Cos(angle)),
+                cy + (float)(hexR * Math.Sin(angle))
+            );
+        }
+
+        using (var hexPath = new GraphicsPath())
+        {
+            hexPath.AddPolygon(hexPoints);
+            using var hexPen = new Pen(Color.FromArgb(168, 85, 247), Math.Max(1f, size / 48f));
+            g.DrawPath(hexPen, hexPath);
+        }
+
+        // Eyedropper instrument
+        float scale = size / 256f;
+        g.TranslateTransform(cx, cy);
+        g.RotateTransform(-45);
+
+        // Glass tube & bulb
+        using (var dropBrush = new SolidBrush(Color.FromArgb(192, 132, 252)))
+        using (var tipPen = new Pen(Color.FromArgb(243, 241, 250), 3.5f * scale))
+        {
+            // Dropper tip & liquid
+            g.FillPolygon(dropBrush, new PointF[] {
+                new PointF(-6 * scale, -25 * scale),
+                new PointF(6 * scale, -25 * scale),
+                new PointF(10 * scale, 15 * scale),
+                new PointF(0 * scale, 35 * scale),
+                new PointF(-10 * scale, 15 * scale),
+            });
+            g.DrawPolygon(tipPen, new PointF[] {
+                new PointF(-6 * scale, -25 * scale),
+                new PointF(6 * scale, -25 * scale),
+                new PointF(10 * scale, 15 * scale),
+                new PointF(0 * scale, 35 * scale),
+                new PointF(-10 * scale, 15 * scale),
+            });
+
+            // Squeeze bulb
+            using var bulbBrush = new SolidBrush(Color.FromArgb(139, 92, 246));
+            g.FillEllipse(bulbBrush, -12 * scale, -50 * scale, 24 * scale, 28 * scale);
+            g.DrawEllipse(tipPen, -12 * scale, -50 * scale, 24 * scale, 28 * scale);
+
+            // Droplet
+            using var dropPath = new GraphicsPath();
+            dropPath.AddEllipse(-4 * scale, 48 * scale, 8 * scale, 8 * scale);
+            g.FillPath(dropBrush, dropPath);
+        }
+
+        g.ResetTransform();
+        return bmp;
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        if (_hIcon != IntPtr.Zero)
+        {
+            DestroyIcon(_hIcon);
+        }
+    }
 }
 
 public class RoundedPanel : Panel
@@ -643,12 +754,10 @@ public class EyedropperOverlay : Form
         DoubleBuffered = true;
         Cursor = Cursors.Cross;
 
-        // Cover all screens spanning any arrangement
         Rectangle bounds = SystemInformation.VirtualScreen;
         Location = bounds.Location;
         Size = bounds.Size;
 
-        // Capture full screen snapshot at launch
         _screenCapture = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(_screenCapture))
         {
@@ -685,11 +794,9 @@ public class EyedropperOverlay : Form
     {
         var g = e.Graphics;
 
-        // Draw captured screen underlying background
         g.DrawImageUnscaled(_screenCapture, 0, 0);
 
-        // Zoom Magnifier Cursor Window (9x9 grid, 12x magnification)
-        int size = 100;
+        // Zoom Magnifier Cursor Window (9x9 grid, 11px cell size)
         int zoomRadius = 4;
         int cellSize = 11;
         int totalWidth = (zoomRadius * 2 + 1) * cellSize;
@@ -697,13 +804,11 @@ public class EyedropperOverlay : Form
         int mx = _cursorPos.X + 15;
         int my = _cursorPos.Y + 15;
 
-        // Ensure magnifier stays on screen
         if (mx + totalWidth > Width) mx = _cursorPos.X - totalWidth - 15;
         if (my + totalWidth > Height) my = _cursorPos.Y - totalWidth - 15;
 
         Color centerColor = GetColorAtPoint(_cursorPos);
 
-        // Dark card background & purple border for magnifier
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var borderPen = new Pen(Color.FromArgb(139, 92, 246), 2))
         using (var bgBrush = new SolidBrush(Color.FromArgb(19, 18, 28)))
@@ -712,7 +817,6 @@ public class EyedropperOverlay : Form
             g.DrawRectangle(borderPen, mx - 2, my - 2, totalWidth + 4, totalWidth + 24);
         }
 
-        // Draw pixel zoom grid
         for (int dy = -zoomRadius; dy <= zoomRadius; dy++)
         {
             for (int dx = -zoomRadius; dx <= zoomRadius; dx++)
@@ -726,14 +830,12 @@ public class EyedropperOverlay : Form
 
                 if (dx == 0 && dy == 0)
                 {
-                    // Highlight center target pixel
                     using var targetPen = new Pen(Color.FromArgb(139, 92, 246), 1.5f);
                     g.DrawRectangle(targetPen, px, py, cellSize - 1, cellSize - 1);
                 }
             }
         }
 
-        // Display current HEX value below magnifier grid
         string hexText = $"#{centerColor.R:X2}{centerColor.G:X2}{centerColor.B:X2}";
         using var font = new Font("Consolas", 8.5f, FontStyle.Bold);
         using var textBrush = new SolidBrush(Color.FromArgb(243, 241, 250));
