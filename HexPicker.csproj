@@ -7,9 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>HexPicker</AssemblyName>
-    
-    <!-- This links your icon so the .exe gets the proper graphic -->
-    <ApplicationIcon>HexPicker.ico</ApplicationIcon>
   </PropertyGroup>
 
 </Project>
