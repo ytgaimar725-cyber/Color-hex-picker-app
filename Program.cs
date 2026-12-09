@@ -25,11 +25,11 @@ internal static class Program
 public class MainForm : Form
 {
     // Theme Colors
-    private readonly Color BgMain = Color.FromArgb(11, 11, 17);        // #0B0B11 Deep obsidian
-    private readonly Color BgCard = Color.FromArgb(19, 18, 28);        // #13121C Rounded surface cards
-    private readonly Color BgInput = Color.FromArgb(26, 25, 38);       // #1A1926
-    private readonly Color PurplePrimary = Color.FromArgb(139, 92, 246); // #8B5CF6 Neon violet
-    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);    // #A855F7
+    private readonly Color BgMain = Color.FromArgb(11, 11, 17);         // #0B0B11 Deep obsidian
+    private readonly Color BgCard = Color.FromArgb(19, 18, 28);         // #13121C Rounded surface cards
+    private readonly Color BgInput = Color.FromArgb(26, 25, 38);        // #1A1926
+    private readonly Color PurplePrimary = Color.FromArgb(139, 92, 246);  // #8B5CF6 Neon violet
+    private readonly Color PurpleGlow = Color.FromArgb(168, 85, 247);     // #A855F7
     private readonly Color TextPrimary = Color.FromArgb(243, 241, 250);
     private readonly Color TextMuted = Color.FromArgb(150, 145, 172);
 
@@ -38,6 +38,11 @@ public class MainForm : Form
     private float _sat = 0.63f;      // 0 - 1
     private float _val = 0.96f;      // 0 - 1
     private bool _updatingFromCode = false;
+
+    // Cached Gradient Bitmaps
+    private Bitmap? _hueBitmap;
+    private Bitmap? _svBitmap;
+    private float _cachedSvHue = -1f;
 
     // UI Controls
     private readonly RoundedPanel _svCanvas;
@@ -98,7 +103,6 @@ public class MainForm : Form
         var titleBar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = BgCard };
         titleBar.MouseDown += DragWindow;
 
-        // Miniature Icon on Title Bar
         var iconBox = new PictureBox
         {
             Location = new Point(14, 11),
@@ -308,8 +312,60 @@ public class MainForm : Form
         }
         Controls.Add(historyFlow);
 
+        BuildHueBitmap();
+        BuildSvBitmap();
         SyncUiFromHsv();
         AddToHistory(GetCurrentColor());
+    }
+
+    private void BuildHueBitmap()
+    {
+        int w = Math.Max(1, _hueCanvas.Width);
+        int h = Math.Max(1, _hueCanvas.Height);
+        _hueBitmap?.Dispose();
+        _hueBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+
+        using var g = Graphics.FromImage(_hueBitmap);
+        for (int y = 0; y < h; y++)
+        {
+            float hue = (h <= 1) ? 0f : (y / (float)(h - 1)) * 360f;
+            using var pen = new Pen(HsvToColor(hue, 1f, 1f), 1f);
+            g.DrawLine(pen, 0, y, w, y);
+        }
+    }
+
+    private void BuildSvBitmap()
+    {
+        int w = Math.Max(1, _svCanvas.Width);
+        int h = Math.Max(1, _svCanvas.Height);
+
+        if (_svBitmap == null || _svBitmap.Width != w || _svBitmap.Height != h)
+        {
+            _svBitmap?.Dispose();
+            _svBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        }
+
+        Color pureHue = HsvToColor(_hue, 1f, 1f);
+        using var g = Graphics.FromImage(_svBitmap);
+        var rect = new Rectangle(0, 0, w, h);
+
+        using (var horiz = new LinearGradientBrush(rect, Color.White, pureHue, LinearGradientMode.Horizontal))
+        {
+            g.FillRectangle(horiz, rect);
+        }
+
+        var blend = new ColorBlend(2)
+        {
+            Colors = new[] { Color.Transparent, Color.Black },
+            Positions = new[] { 0f, 1f }
+        };
+        using var vert = new LinearGradientBrush(rect, Color.Transparent, Color.Black, LinearGradientMode.Vertical)
+        {
+            InterpolationColors = blend
+        };
+        g.FillRectangle(vert, rect);
+
+        _cachedSvHue = _hue;
     }
 
     private void DragWindow(object? sender, MouseEventArgs e)
@@ -412,32 +468,26 @@ public class MainForm : Form
 
     private void PaintSvCanvas(object? sender, PaintEventArgs e)
     {
+        if (_svBitmap == null || Math.Abs(_cachedSvHue - _hue) > 0.01f)
+        {
+            BuildSvBitmap();
+        }
+
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var rect = new Rectangle(0, 0, _svCanvas.Width, _svCanvas.Height);
 
-        using (var path = GetRoundedRectPath(rect, _svCanvas.CornerRadius))
-        {
-            g.SetClip(path);
+        using var path = GetRoundedRectPath(rect, _svCanvas.CornerRadius);
+        var oldClip = g.Clip;
+        g.SetClip(path);
+        g.DrawImage(_svBitmap!, 0, 0, _svCanvas.Width, _svCanvas.Height);
+        g.Clip = oldClip;
 
-            Color pureHue = HsvToColor(_hue, 1f, 1f);
-            using (var whiteToHue = new LinearGradientBrush(rect, Color.White, pureHue, LinearGradientMode.Horizontal))
-            {
-                g.FillRectangle(whiteToHue, rect);
-            }
-            using (var transToBlack = new LinearGradientBrush(rect, Color.FromArgb(0, 0, 0, 0), Color.Black, LinearGradientMode.Vertical))
-            {
-                g.FillRectangle(transToBlack, rect);
-            }
+        using var pen = new Pen(PurplePrimary, 1.2f);
+        g.DrawPath(pen, path);
 
-            g.ResetClip();
-
-            using var pen = new Pen(PurplePrimary, 1.2f);
-            g.DrawPath(pen, path);
-        }
-
-        float cx = _sat * (_svCanvas.Width - 1);
-        float cy = (1f - _val) * (_svCanvas.Height - 1);
+        float cx = _sat * Math.Max(0, _svCanvas.Width - 1);
+        float cy = (1f - _val) * Math.Max(0, _svCanvas.Height - 1);
         using var outer = new Pen(Color.Black, 2.5f);
         using var inner = new Pen(Color.White, 1.5f);
         g.DrawEllipse(outer, cx - 6, cy - 6, 12, 12);
@@ -446,30 +496,29 @@ public class MainForm : Form
 
     private void PaintHueCanvas(object? sender, PaintEventArgs e)
     {
+        if (_hueBitmap == null)
+        {
+            BuildHueBitmap();
+        }
+
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         int h = _hueCanvas.Height;
         int w = _hueCanvas.Width;
         var rect = new Rectangle(0, 0, w, h);
 
-        using (var path = GetRoundedRectPath(rect, _hueCanvas.CornerRadius))
-        {
-            g.SetClip(path);
-            for (int y = 0; y < h; y++)
-            {
-                float hue = (y / (float)(h - 1)) * 360f;
-                using var p = new Pen(HsvToColor(hue, 1f, 1f));
-                g.DrawLine(p, 0, y, w, y);
-            }
-            g.ResetClip();
+        using var path = GetRoundedRectPath(rect, _hueCanvas.CornerRadius);
+        var oldClip = g.Clip;
+        g.SetClip(path);
+        g.DrawImage(_hueBitmap!, 0, 0, w, h);
+        g.Clip = oldClip;
 
-            using var pen = new Pen(PurplePrimary, 1.2f);
-            g.DrawPath(pen, path);
-        }
+        using var pen = new Pen(PurplePrimary, 1.2f);
+        g.DrawPath(pen, path);
 
-        int indicatorY = (int)((_hue / 360f) * (h - 1));
+        int indicatorY = (int)((_hue / 360f) * Math.Max(0, h - 1));
         using var markerPen = new Pen(Color.White, 2);
-        g.DrawRectangle(markerPen, 1, Math.Clamp(indicatorY - 2, 1, h - 5), w - 3, 4);
+        g.DrawRectangle(markerPen, 1, Math.Clamp(indicatorY - 2, 1, Math.Max(1, h - 5)), Math.Max(1, w - 3), 4);
     }
 
     private void UpdateSvFromMouse(Point p)
@@ -623,9 +672,6 @@ public class MainForm : Form
         return path;
     }
 
-    /// <summary>
-    /// Generates the app icon programmatically via GDI+ vector rendering.
-    /// </summary>
     private Bitmap GenerateAppIcon(int size)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -637,18 +683,15 @@ public class MainForm : Form
         var r = new Rectangle(margin, margin, size - margin * 2, size - margin * 2);
         int radius = size / 5;
 
-        // Base dark squircle card background
         using (var path = GetRoundedRectPath(r, radius))
         {
             using var bgBrush = new SolidBrush(Color.FromArgb(11, 11, 17));
             g.FillPath(bgBrush, path);
 
-            // Glowing purple outer rim
             using var glowPen = new Pen(Color.FromArgb(139, 92, 246), Math.Max(1.5f, size / 32f));
             g.DrawPath(glowPen, path);
         }
 
-        // Inner geometric hexagon matrix
         float cx = size / 2f;
         float cy = size / 2f;
         float hexR = size * 0.28f;
@@ -669,16 +712,13 @@ public class MainForm : Form
             g.DrawPath(hexPen, hexPath);
         }
 
-        // Eyedropper instrument
         float scale = size / 256f;
         g.TranslateTransform(cx, cy);
         g.RotateTransform(-45);
 
-        // Glass tube & bulb
         using (var dropBrush = new SolidBrush(Color.FromArgb(192, 132, 252)))
         using (var tipPen = new Pen(Color.FromArgb(243, 241, 250), 3.5f * scale))
         {
-            // Dropper tip & liquid
             g.FillPolygon(dropBrush, new PointF[] {
                 new PointF(-6 * scale, -25 * scale),
                 new PointF(6 * scale, -25 * scale),
@@ -694,12 +734,10 @@ public class MainForm : Form
                 new PointF(-10 * scale, 15 * scale),
             });
 
-            // Squeeze bulb
             using var bulbBrush = new SolidBrush(Color.FromArgb(139, 92, 246));
             g.FillEllipse(bulbBrush, -12 * scale, -50 * scale, 24 * scale, 28 * scale);
             g.DrawEllipse(tipPen, -12 * scale, -50 * scale, 24 * scale, 28 * scale);
 
-            // Droplet
             using var dropPath = new GraphicsPath();
             dropPath.AddEllipse(-4 * scale, 48 * scale, 8 * scale, 8 * scale);
             g.FillPath(dropBrush, dropPath);
@@ -712,6 +750,8 @@ public class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         base.OnFormClosed(e);
+        _hueBitmap?.Dispose();
+        _svBitmap?.Dispose();
         if (_hIcon != IntPtr.Zero)
         {
             DestroyIcon(_hIcon);
@@ -738,9 +778,6 @@ public class RoundedPanel : Panel
     }
 }
 
-/// <summary>
-/// Full-screen, multi-monitor transparent overlay with real-time magnified pixel preview.
-/// </summary>
 public class EyedropperOverlay : Form
 {
     public Color SelectedColor { get; private set; } = Color.White;
@@ -796,7 +833,6 @@ public class EyedropperOverlay : Form
 
         g.DrawImageUnscaled(_screenCapture, 0, 0);
 
-        // Zoom Magnifier Cursor Window (9x9 grid, 11px cell size)
         int zoomRadius = 4;
         int cellSize = 11;
         int totalWidth = (zoomRadius * 2 + 1) * cellSize;
