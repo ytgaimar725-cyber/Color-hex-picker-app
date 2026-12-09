@@ -78,19 +78,16 @@ public class MainForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
 
-        // Generate and set high-resolution icon programmatically
         using (Bitmap iconBmp = GenerateAppIcon(256))
         {
             _hIcon = iconBmp.GetHicon();
             Icon = Icon.FromHandle(_hIcon);
         }
 
-        // Apply Native Windows 11 Rounded Corners or GDI Region fallback
         int cornerPreference = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(Handle, 33, ref cornerPreference, sizeof(int));
         Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width, Height, 16, 16));
 
-        // Outer Neon Purple Outline
         Paint += (s, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -99,7 +96,6 @@ public class MainForm : Form
             e.Graphics.DrawPath(pen, path);
         };
 
-        // Top Header bar
         var titleBar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = BgCard };
         titleBar.MouseDown += DragWindow;
 
@@ -131,7 +127,6 @@ public class MainForm : Form
         titleBar.Controls.AddRange(new Control[] { iconBox, lblTitle, btnMin, btnClose });
         Controls.Add(titleBar);
 
-        // Saturation / Value Canvas
         _svCanvas = new RoundedPanel
         {
             Location = new Point(18, 58),
@@ -145,7 +140,6 @@ public class MainForm : Form
         _svCanvas.MouseUp += (s, e) => { _draggingSv = false; AddToHistory(GetCurrentColor()); };
         Controls.Add(_svCanvas);
 
-        // Hue Slider Canvas
         _hueCanvas = new RoundedPanel
         {
             Location = new Point(292, 58),
@@ -159,11 +153,9 @@ public class MainForm : Form
         _hueCanvas.MouseUp += (s, e) => { _draggingHue = false; AddToHistory(GetCurrentColor()); };
         Controls.Add(_hueCanvas);
 
-        // Right Column
         int rightX = 332;
         int rightW = 115;
 
-        // Color Preview Swatch
         _previewSwatch = new RoundedPanel
         {
             Location = new Point(rightX, 58),
@@ -174,7 +166,6 @@ public class MainForm : Form
         _previewSwatch.Paint += DrawPurpleOutline;
         Controls.Add(_previewSwatch);
 
-        // HEX Input Container
         var hexContainer = new RoundedPanel
         {
             Location = new Point(rightX, 132),
@@ -199,17 +190,14 @@ public class MainForm : Form
         hexContainer.Controls.Add(_txtHex);
         Controls.Add(hexContainer);
 
-        // Copy HEX Button
         var btnCopyHex = CreateAccentButton("Copy HEX", new Point(rightX, 178), new Size(rightW, 34), true);
         btnCopyHex.Click += (s, e) => CopyToClipboard(_txtHex.Text, "Copied HEX!");
         Controls.Add(btnCopyHex);
 
-        // Screen Eyedropper Button
         var btnEyedrop = CreateAccentButton("Pick Screen", new Point(rightX, 220), new Size(rightW, 34), false);
         btnEyedrop.Click += (s, e) => PickScreenColor();
         Controls.Add(btnEyedrop);
 
-        // Status Feedback
         _lblStatus = new Label
         {
             Location = new Point(rightX, 262),
@@ -221,7 +209,6 @@ public class MainForm : Form
         };
         Controls.Add(_lblStatus);
 
-        // Display format ribbon (RGB & HSL)
         var readoutCard = new RoundedPanel
         {
             Location = new Point(18, 304),
@@ -255,7 +242,6 @@ public class MainForm : Form
         readoutCard.Controls.AddRange(new Control[] { _lblRgb, _lblHsl });
         Controls.Add(readoutCard);
 
-        // Curated Palette
         var lblPalette = new Label
         {
             Text = "CURATED PALETTE",
@@ -286,7 +272,6 @@ public class MainForm : Form
         }
         Controls.Add(_paletteFlow);
 
-        // Recent colors bar
         var lblRecent = new Label
         {
             Text = "RECENT HISTORY",
@@ -325,12 +310,33 @@ public class MainForm : Form
         _hueBitmap?.Dispose();
         _hueBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
 
-        using var g = Graphics.FromImage(_hueBitmap);
-        for (int y = 0; y < h; y++)
+        var data = _hueBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
         {
-            float hue = (h <= 1) ? 0f : (y / (float)(h - 1)) * 360f;
-            using var pen = new Pen(HsvToColor(hue, 1f, 1f), 1f);
-            g.DrawLine(pen, 0, y, w, y);
+            int stride = Math.Abs(data.Stride);
+            byte[] buffer = new byte[stride * h];
+
+            for (int y = 0; y < h; y++)
+            {
+                float hue = (h <= 1) ? 0f : (y / (float)(h - 1)) * 360f;
+                Color c = HsvToColor(hue, 1f, 1f);
+                int rowOffset = y * stride;
+
+                for (int x = 0; x < w; x++)
+                {
+                    int idx = rowOffset + x * 4;
+                    buffer[idx] = c.B;
+                    buffer[idx + 1] = c.G;
+                    buffer[idx + 2] = c.R;
+                    buffer[idx + 3] = 255;
+                }
+            }
+
+            Marshal.Copy(buffer, 0, data.Scan0, buffer.Length);
+        }
+        finally
+        {
+            _hueBitmap.UnlockBits(data);
         }
     }
 
@@ -345,25 +351,35 @@ public class MainForm : Form
             _svBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         }
 
-        Color pureHue = HsvToColor(_hue, 1f, 1f);
-        using var g = Graphics.FromImage(_svBitmap);
-        var rect = new Rectangle(0, 0, w, h);
-
-        using (var horiz = new LinearGradientBrush(rect, Color.White, pureHue, LinearGradientMode.Horizontal))
+        var data = _svBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
         {
-            g.FillRectangle(horiz, rect);
+            int stride = Math.Abs(data.Stride);
+            byte[] buffer = new byte[stride * h];
+
+            for (int y = 0; y < h; y++)
+            {
+                float val = 1f - ((h <= 1) ? 0f : (y / (float)(h - 1)));
+                int rowOffset = y * stride;
+
+                for (int x = 0; x < w; x++)
+                {
+                    float sat = (w <= 1) ? 0f : (x / (float)(w - 1));
+                    Color c = HsvToColor(_hue, sat, val);
+                    int idx = rowOffset + x * 4;
+                    buffer[idx] = c.B;
+                    buffer[idx + 1] = c.G;
+                    buffer[idx + 2] = c.R;
+                    buffer[idx + 3] = 255;
+                }
+            }
+
+            Marshal.Copy(buffer, 0, data.Scan0, buffer.Length);
         }
-
-        var blend = new ColorBlend(2)
+        finally
         {
-            Colors = new[] { Color.Transparent, Color.Black },
-            Positions = new[] { 0f, 1f }
-        };
-        using var vert = new LinearGradientBrush(rect, Color.Transparent, Color.Black, LinearGradientMode.Vertical)
-        {
-            InterpolationColors = blend
-        };
-        g.FillRectangle(vert, rect);
+            _svBitmap.UnlockBits(data);
+        }
 
         _cachedSvHue = _hue;
     }
@@ -475,19 +491,18 @@ public class MainForm : Form
 
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(0, 0, _svCanvas.Width, _svCanvas.Height);
+        int w = _svCanvas.Width;
+        int h = _svCanvas.Height;
+        var rect = new Rectangle(0, 0, w, h);
 
-        using var path = GetRoundedRectPath(rect, _svCanvas.CornerRadius);
-        var oldClip = g.Clip;
-        g.SetClip(path);
-        g.DrawImage(_svBitmap!, 0, 0, _svCanvas.Width, _svCanvas.Height);
-        g.Clip = oldClip;
+        g.DrawImage(_svBitmap!, rect);
 
-        using var pen = new Pen(PurplePrimary, 1.2f);
+        using var path = GetRoundedRectPath(new Rectangle(0, 0, w - 1, h - 1), _svCanvas.CornerRadius);
+        using var pen = new Pen(PurplePrimary, 1.5f);
         g.DrawPath(pen, path);
 
-        float cx = _sat * Math.Max(0, _svCanvas.Width - 1);
-        float cy = (1f - _val) * Math.Max(0, _svCanvas.Height - 1);
+        float cx = _sat * Math.Max(0, w - 1);
+        float cy = (1f - _val) * Math.Max(0, h - 1);
         using var outer = new Pen(Color.Black, 2.5f);
         using var inner = new Pen(Color.White, 1.5f);
         g.DrawEllipse(outer, cx - 6, cy - 6, 12, 12);
@@ -503,17 +518,14 @@ public class MainForm : Form
 
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        int h = _hueCanvas.Height;
         int w = _hueCanvas.Width;
+        int h = _hueCanvas.Height;
         var rect = new Rectangle(0, 0, w, h);
 
-        using var path = GetRoundedRectPath(rect, _hueCanvas.CornerRadius);
-        var oldClip = g.Clip;
-        g.SetClip(path);
-        g.DrawImage(_hueBitmap!, 0, 0, w, h);
-        g.Clip = oldClip;
+        g.DrawImage(_hueBitmap!, rect);
 
-        using var pen = new Pen(PurplePrimary, 1.2f);
+        using var path = GetRoundedRectPath(new Rectangle(0, 0, w - 1, h - 1), _hueCanvas.CornerRadius);
+        using var pen = new Pen(PurplePrimary, 1.5f);
         g.DrawPath(pen, path);
 
         int indicatorY = (int)((_hue / 360f) * Math.Max(0, h - 1));
